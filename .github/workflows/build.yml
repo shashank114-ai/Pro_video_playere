@@ -1,0 +1,106 @@
+name: Build APK from Zip
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Unzip project and pin Flutter 3.24 compatible versions
+        run: |
+          unzip -o pro_video_player.zip -x ".github/*"
+          sed -i 's/screen_brightness: \^1.0.1/screen_brightness: \^0.2.2/' pubspec.yaml
+          sed -i 's/wakelock_plus: \^1.2.8/wakelock_plus: 1.2.8/' pubspec.yaml
+          cat << 'EOF' >> pubspec.yaml
+
+          dependency_overrides:
+            package_info_plus: 8.1.1
+          EOF
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Flutter 3.24.0
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.24.0'
+          channel: 'stable'
+          cache: true
+
+      - name: Generate Android Gradle files
+        run: flutter create . --platforms=android --org com.provideo.player --project-name pro_video_player
+
+      - name: Configure Android permissions, AGP 8.6.0, Gradle 8.7, and SDK 36
+        run: |
+          python3 - << 'EOF'
+          import re
+          from pathlib import Path
+
+          p = Path("android/app/src/main/AndroidManifest.xml")
+          c = p.read_text(encoding="utf-8")
+          perms = """
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.WAKE_LOCK" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+              <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+              <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+              <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+              <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
+          """
+          if "READ_MEDIA_VIDEO" not in c:
+              c = c.replace("<application", perms + "\n    <application", 1)
+          if 'usesCleartextTraffic' not in c:
+              c = c.replace("<application", '<application\n        android:usesCleartextTraffic="true"\n        android:requestLegacyExternalStorage="true"', 1)
+          c = c.replace('android:label="pro_video_player"', 'android:label="Pro Video Player"')
+          p.write_text(c, encoding="utf-8")
+
+          g = Path("android/app/build.gradle")
+          gc = g.read_text(encoding="utf-8")
+          gc = re.sub(r"compileSdk\s*=?\s*flutter\.compileSdkVersion", "compileSdk = 36", gc)
+          g.write_text(gc, encoding="utf-8")
+
+          s = Path("android/settings.gradle")
+          sc = s.read_text(encoding="utf-8")
+          sc = re.sub(
+              r'id\s+["\']com\.android\.application["\']\s+version\s+["\'][^"\']+["\']',
+              'id "com.android.application" version "8.6.0"',
+              sc,
+          )
+          sc = re.sub(
+              r'id\s+["\']org\.jetbrains\.kotlin\.android["\']\s+version\s+["\'][^"\']+["\']',
+              'id "org.jetbrains.kotlin.android" version "1.9.24"',
+              sc,
+          )
+          s.write_text(sc, encoding="utf-8")
+
+          w = Path("android/gradle/wrapper/gradle-wrapper.properties")
+          wc = w.read_text(encoding="utf-8")
+          wc = re.sub(
+              r"gradle-[0-9.]+-(all|bin)\.zip",
+              "gradle-8.7-all.zip",
+              wc,
+          )
+          w.write_text(wc, encoding="utf-8")
+          EOF
+
+      - name: Get packages and Build APK
+        run: |
+          flutter pub get
+          flutter build apk --release
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-release-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
